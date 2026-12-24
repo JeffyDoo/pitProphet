@@ -15,52 +15,51 @@ declare -A STATES=(
 )
 
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-TMP="/tmp/data.txt"
+TMP="$(mktemp /tmp/pitprophet.XXXXXX)"
+trap 'rm -f "$TMP"' EXIT
 call="${0,,}"
 
 if [[ "$1" == --* ]]; then
 	cmd="${1/--/}"
-	referance="${*:2}"
-	[[ -z "$referance" && "$cmd" != "help" && "$cmd" != "predict" ]] && referance="19810"
+	reference="${*:2}"
+	[[ -z "$reference" && "$cmd" != "help" && "$cmd" != "predict" && "$cmd" != "falcons" ]] && reference="19810"
 else
 	cmd=""
-	referance="$1"
+	reference="$1"
 fi
 
-if [[ -z "$referance" || "$cmd" == "help" ]]; then
-	printf "Usage: pitProphet [--name|--number|--school|--city|--state|--country|--rookie|--website|--logo|--opr|--events|--awards|--predict] <team_number eg. 19810>\n"
+if [[ "$cmd" == "falcons" ]]; then
+	sleep 0.5
+	printf "The best ftc team on earth\n"
 	exit 0
 fi
 
-if [[ "$cmd" == "falcons" || "$cmd" == *"19810"* ]]; then
-	sleep 0.5
-	printf "The best ftc team on earth\n"
-	exit
+if [[ -z "$reference" || "$cmd" == "help" ]]; then
+	printf "Usage: pitProphet [--name|--number|--school|--city|--state|--country|--rookie|--website|--logo|--opr|--events|--awards|--predict|--test] <team_number eg. 19810>\n"
+	exit 0
 fi
 
 if [[ "$call" == *"pitprophet"* ]]; then
 
 	if [[ "$cmd" == "predict" ]]; then
-		referance="${referance/ vs / }"
-		read -r R1 R2 B1 B2 <<< "$referance"
+		reference="${reference/ vs / }"
+		read -r R1 R2 B1 B2 <<< "$reference"
 		if [[ ! "$R1 $R2 $B1 $B2" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
 			printf "Usage: pitProphet --predict <red1> <red2> vs <blue1> <blue2>\n"
 			exit 1
 		fi
-		referance="$R1 $R2 $B1 $B2"
-	elif [[ ! "$referance" =~ ^[0-9]+$ ]]; then
+		reference="$R1 $R2 $B1 $B2"
+	elif [[ ! "$reference" =~ ^[0-9]+$ ]]; then
 		printf "Please use a valid team number\n"
 		exit 1
 	fi
 
-	printf "%s\n%s\n" "$cmd" "$referance" > "$TMP"
-	"$SCRIPT_DIR/pythonHelper.py"
+	printf "%s\n%s\n" "$cmd" "$reference" > "$TMP"
+	"$SCRIPT_DIR/pythonHelper.py" "$TMP"
 	if [[ "$cmd" == "test" ]]; then
-		rm -f "$TMP"
 		exit 0
 	fi
 	source "$TMP"
-	rm -f "$TMP"
 
 	if [[ -n "$STATE" && -n "${STATES[$STATE]}" ]]; then
 		STATE="${STATES[$STATE]}"
