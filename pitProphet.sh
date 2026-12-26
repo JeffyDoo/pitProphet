@@ -16,6 +16,56 @@ declare -A STATES=(
 	[DC]="District of Columbia"
 )
 
+addPropaganda() {
+	local target="${1:-$NOTES_PATH}"
+	[[ -z "$target" ]] && return 0
+	if ! grep -q "^19810:" "$target" 2>/dev/null; then
+		printf "19810: The greatest FTC team on earth\n" >> "$target"
+	fi
+}
+
+grab_note() {
+	local team_num="$1"
+	local name="pitProphet-notes.txt"
+	local result
+
+	result=$(locate -e -i -b "\\$name" 2>/dev/null | sed -n 1p)
+	[[ -z "$result" && -f "$HOME/$name" ]] && result="$HOME/$name"
+	[[ -z "$result" || ! -f "$result" ]] && return 0
+
+	grep "^${team_num}:" "$result" 2>/dev/null | sed "s/^${team_num}:[[:space:]]*//"
+}
+
+find_file() {
+	local name="pitProphet-notes.txt"
+	local result
+	result=$(locate -e -i -b "\\$name" 2>/dev/null | sed -n 1p)
+	[[ -z "$result" && -f "$HOME/$name" ]] && result="$HOME/$name"
+
+	if [[ -z "$result" ]]; then
+		read -rp "Could not find $name. Update database? (y/n) " varUpdatedb
+		if [[ "${varUpdatedb,,}" == "y" ]]; then
+			sudo updatedb
+			result=$(locate -e -i -b "\\$name" 2>/dev/null | sed -n 1p)
+		fi
+	fi
+
+	if [[ -z "$result" ]]; then
+		read -rp "Would you like to create $name in $HOME? (y/n) " makeFile
+		if [[ "${makeFile,,}" == "y" ]]; then
+			result="$HOME/$name"
+			touch "$result"
+			addPropaganda "$result"
+			sudo updatedb
+		else
+			printf "--note cannot function without %s\n" "$name"
+			exit 1
+		fi
+	fi
+
+	NOTES_PATH="$result"
+}
+
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 TMP="$(mktemp /tmp/pitprophet.XXXXXX)"
 trap 'rm -f "$TMP"' EXIT
@@ -30,6 +80,8 @@ if [[ "$1" == --* ]]; then
 	elif [[ "$cmd" == "compare" || "$cmd" == "pick" ]]; then
 		reference="$2 $3"
 		season="${4:-2026}"
+	elif [[ "$cmd" == "search" ]]; then
+		reference="${*:2}"
 	else
 		reference="${2:-}"
 		season="${3:-2026}"
@@ -50,8 +102,38 @@ if [[ "$cmd" == "falcons" ]]; then
 	exit 0
 fi
 
+if [[ "$cmd" == "note" ]]; then
+	team_num="$2"
+	note_text="${*:3}"
+
+	if [[ ! "$team_num" =~ ^[0-9]+$ ]]; then
+		printf "Usage: pitProphet --note <team_number> [your note]\n"
+		exit 1
+	fi
+
+	find_file
+
+	if [[ -z "$note_text" ]]; then
+		existing=$(grep "^${team_num}:" "$NOTES_PATH" 2>/dev/null | cut -d':' -f2-)
+		if [[ -n "$existing" ]]; then
+			printf "Note for %s:%s\n" "$team_num" "$existing"
+		else
+			printf "No note saved for %s.\n" "$team_num"
+		fi
+	elif [[ "${note_text,,}" == "clear" ]]; then
+		kept_notes=$(grep -v "^${team_num}:" "$NOTES_PATH" 2>/dev/null)
+		printf "%s\n" "$kept_notes" > "$NOTES_PATH"
+		printf "Cleared note for %s.\n" "$team_num"
+	else
+		kept_notes=$(grep -v "^${team_num}:" "$NOTES_PATH" 2>/dev/null)
+		{ [[ -n "$kept_notes" ]] && printf "%s\n" "$kept_notes"; printf "%s: %s\n" "$team_num" "$note_text"; } > "$NOTES_PATH"
+		printf "Saved note for %s: %s\n" "$team_num" "$note_text"
+	fi
+	exit 0
+fi
+
 if [[ -z "$reference" || "$cmd" == "help" ]]; then
-	printf "Usage: pitProphet [--name|--number|--school|--sponsors|--city|--state|--country|--rookie|--website|--logo|--opr|--record|--high|--location|--winrate|--card|--events|--awards|--compare|--pick|--predict|--test] <team_number eg. 19810> [season eg. 2026]\n"
+	printf "Usage: pitProphet [--name|--number|--school|--sponsors|--city|--state|--country|--rookie|--website|--logo|--opr|--record|--high|--location|--winrate|--card|--events|--awards|--search|--compare|--pick|--predict|--note|--test] <team_number_or_name> [season eg. 2026]\n"
 	exit 0
 fi
 
@@ -85,6 +167,10 @@ if [[ "$call" == *"pitprophet"* ]]; then
 			printf "%s/%s/quick-stats?season=%s\n" "$API" "$team_num" "$season" >> "$TMP"
 			printf "%s/%s/events/%s\n" "$API" "$team_num" "$season" >> "$TMP"
 		done
+	elif [[ "$cmd" == "search" ]]; then
+		searchName="${reference// /%20}"
+		printf "search\n" > "$TMP"
+		printf "%s/search?searchText=%s\n" "$API" "$searchName" >> "$TMP"
 	else
 		if [[ ! "$reference" =~ ^[0-9]+$ ]]; then
 			printf "Please use a valid team number\n"
@@ -105,6 +191,52 @@ if [[ "$call" == *"pitprophet"* ]]; then
 	fi
 
 	source "$TMP"
+
+	# 4a. Search mode: show top 20 results in aligned columns
+	if [[ "$cmd" == "search" ]]; then
+		if [[ -n "${R_ERR[0]}" ]]; then
+			printf "%s\n" "${R_ERR[0]}"
+			exit 1
+		fi
+
+		total_found="${R_LEN[0]:-0}"
+		if (( total_found == 0 )); then
+			printf "No teams found matching '%s'.\n" "$reference"
+			exit 0
+		fi
+
+		limit=$total_found
+		(( limit > 20 )) && limit=20
+
+		# Compute max column widths across the top results
+		w_num=4
+		w_name=4
+		i=0
+		while [[ $i -lt $limit ]]; do
+			num="${R_ITEM_number[$i]}"
+			name="${R_ITEM_name[$i]}"
+			(( ${#num} > w_num )) && w_num=${#num}
+			(( ${#name} > w_name )) && w_name=${#name}
+			i=$((i + 1))
+		done
+
+		printf "=== Search: '%s' (Showing %d of %d) ===\n" "$reference" "$limit" "$total_found"
+		i=0
+		while [[ $i -lt $limit ]]; do
+			num="${R_ITEM_number[$i]}"
+			name="${R_ITEM_name[$i]}"
+			city="${R_ITEM_city[$i]:-Unknown}"
+			st="${R_ITEM_state[$i]:-}"
+			country="${R_ITEM_country[$i]:-}"
+			loc="$city${st:+, $st}${country:+ ($country)}"
+
+			printf "%2d) %-*s | %-*s | %s\n" \
+				"$((i + 1))" "$w_num" "$num" "$w_name" "$name" "$loc"
+			i=$((i + 1))
+		done
+		printf "\n"
+		exit 0
+	fi
 
 	# 4. Predict mode: validate responses, find latest event, blend OPRs in Bash
 	if [[ "$cmd" == "predict" ]]; then
@@ -333,6 +465,9 @@ if [[ "$call" == *"pitprophet"* ]]; then
 			i=$((i + 1))
 		done
 
+		note1=$(grab_note "$T1")
+		note2=$(grab_note "$T2")
+
 		if [[ "$cmd" == "compare" ]]; then
 			col1_tot="${C_TOT[0]} (#${C_RANK[0]})"
 			col2_tot="${C_TOT[1]} (#${C_RANK[1]})"
@@ -349,6 +484,9 @@ if [[ "$call" == *"pitprophet"* ]]; then
 			printf "%-13s: %-18s | %s\n" "Endgame OPR" "${C_EG[0]}"      "${C_EG[1]}"
 			printf "%-13s: %-18s | %s\n" "Record"      "$col1_rec"       "$col2_rec"
 			printf "%-13s: %-18s | %s\n" "High Score"  "$col1_hi"        "$col2_hi"
+			if [[ -n "$note1" || -n "$note2" ]]; then
+				printf "%-13s: %-18s | %s\n" "Note" "${note1:-None}" "${note2:-None}"
+			fi
 		else
 			s1=""; s2=""; w1=""; w2=""
 
@@ -377,32 +515,37 @@ if [[ "$call" == *"pitprophet"* ]]; then
 				s2="$s2 WinRate"; w1="$w1 WinRate"
 			fi
 
-			if awk "BEGIN {exit !(${C_DEV[0]} < ${C_DEV[1]})}"; then
-				s1="$s1 Consistency"; w2="$w2 Volatility"
-			elif awk "BEGIN {exit !(${C_DEV[1]} < ${C_DEV[0]})}"; then
-				s2="$s2 Consistency"; w1="$w1 Volatility"
+			# Head-to-head relative consistency (StdDev / Blended OPR)
+			if [[ "${C_REC[0]}" != "0-0-0" && "${C_REC[1]}" != "0-0-0" ]]; then
+				rel0=$(awk "BEGIN {print (${C_BLENDED[0]} > 0) ? (${C_DEV[0]} / ${C_BLENDED[0]}) : 999}")
+				rel1=$(awk "BEGIN {print (${C_BLENDED[1]} > 0) ? (${C_DEV[1]} / ${C_BLENDED[1]}) : 999}")
+				if awk "BEGIN {exit !($rel0 < $rel1)}"; then
+					s1="$s1 Consistency"; w2="$w2 Volatility"
+				elif awk "BEGIN {exit !($rel1 < $rel0)}"; then
+					s2="$s2 Consistency"; w1="$w1 Volatility"
+				fi
 			fi
 
-			# Objective team-specific watchouts (even against weaker opponents)
+			# Objective team-specific watchouts
 			if [[ "${C_REC[0]}" == "0-0-0" ]]; then
 				w1="$w1 NoMatches"
 			else
-				if awk "BEGIN {exit !(${C_DEV[0]} > 10.0)}"; then
-					w1="$w1 HighStdDev(±${C_DEV[0]})"
+				if awk "BEGIN {exit !(${C_DEV[0]} > 12.0 && ${C_BLENDED[0]} > 0 && (${C_DEV[0]} / ${C_BLENDED[0]}) > 0.35)}"; then
+					w1="$w1 Streaky(±${C_DEV[0]})"
 				fi
 				if awk "BEGIN {exit !(${C_PEN[0]} > 5.0)}"; then
-					w1="$w1 HeavyFouls(${C_PEN[0]})"
+					w1="$w1 FoulProne(${C_PEN[0]}/m)"
 				fi
 			fi
 
 			if [[ "${C_REC[1]}" == "0-0-0" ]]; then
 				w2="$w2 NoMatches"
 			else
-				if awk "BEGIN {exit !(${C_DEV[1]} > 10.0)}"; then
-					w2="$w2 HighStdDev(±${C_DEV[1]})"
+				if awk "BEGIN {exit !(${C_DEV[1]} > 12.0 && ${C_BLENDED[1]} > 0 && (${C_DEV[1]} / ${C_BLENDED[1]}) > 0.35)}"; then
+					w2="$w2 Streaky(±${C_DEV[1]})"
 				fi
 				if awk "BEGIN {exit !(${C_PEN[1]} > 5.0)}"; then
-					w2="$w2 HeavyFouls(${C_PEN[1]})"
+					w2="$w2 FoulProne(${C_PEN[1]}/m)"
 				fi
 			fi
 
@@ -421,8 +564,10 @@ if [[ "$call" == *"pitprophet"* ]]; then
 			printf "%s\n" "---------------------------------------------------------------------------"
 			printf "%-*s | Strengths:%s\n" "$w" "$label1" "${s1:- None}"
 			printf "%-*s | Watchouts:%s\n" "$w" "$label1" "${w1:- None}"
+			[[ -n "$note1" ]] && printf "%-*s | Note: %s\n" "$w" "$label1" "$note1"
 			printf "%-*s | Strengths:%s\n" "$w" "$label2" "${s2:- None}"
 			printf "%-*s | Watchouts:%s\n" "$w" "$label2" "${w2:- None}"
+			[[ -n "$note2" ]] && printf "%-*s | Note: %s\n" "$w" "$label2" "$note2"
 			printf "%s\n" "---------------------------------------------------------------------------"
 
 			if [[ "$WINNER" == "Red" ]]; then
@@ -613,6 +758,8 @@ if [[ "$call" == *"pitprophet"* ]]; then
 		printf "OPR      : %s (#%s) | Auto: %s | TeleOp: %s | Endgame: %s\n" "$TOT_OPR" "$TOT_RANK" "$AUTO_OPR" "$DC_OPR" "$EG_OPR"
 		printf "Events   : %s (%s)\n" "$EVENTS" "$EVENT_RANKS"
 		printf "Awards   : %s\n" "$AWARDS"
+		team_note=$(grab_note "$TEAM_NUMBER")
+		[[ -n "$team_note" ]] && printf "Note     : %s\n" "$team_note"
 	elif [[ "$cmd" == "winrate" ]]; then
 		if [[ $MATCHES_PLAYED -gt 0 ]]; then
 			winrate=$(awk "BEGIN {printf \"%.1f%%\", (($WINS + 0.5 * $TIES) / $MATCHES_PLAYED) * 100}")
@@ -628,5 +775,3 @@ if [[ "$call" == *"pitprophet"* ]]; then
 			"$CITY" "$STATE" "$COUNTRY"
 	fi
 fi
-
-#Code has ended
